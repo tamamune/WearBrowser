@@ -1,0 +1,12 @@
+.gradle/
+**/build/
+local.properties
+.idea/
+*.iml
+dist/
+*.apk
+mobile/src/main/assets/wear-browser-watch.apk
+signing/*.jks
+*.keystore
+captures/
+.cxx/
