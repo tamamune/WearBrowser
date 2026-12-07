@@ -10,11 +10,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
-import androidx.wear.compose.material.MaterialTheme
 import com.wearbrowser.app.data.BookmarkRepository
 import com.wearbrowser.app.service.WearEventBus
 import com.wearbrowser.app.ui.BookmarkListScreen
 import com.wearbrowser.app.ui.BrowserScreen
+import com.wearbrowser.app.ui.theme.WearBrowserTheme
 import kotlinx.coroutines.launch
 
 /**
@@ -37,7 +37,7 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
 
         setContent {
-            MaterialTheme {
+            WearBrowserTheme {
                 var activeUrl by remember { mutableStateOf<String?>(pendingUrlState.value) }
 
                 LaunchedEffect(pendingUrlState.value) {

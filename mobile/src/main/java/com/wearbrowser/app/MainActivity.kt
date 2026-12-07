@@ -8,21 +8,31 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.InstallMobile
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Password
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -30,7 +40,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.wearbrowser.app.data.CredentialVault
@@ -40,6 +53,10 @@ import com.wearbrowser.app.service.MobileEventBus
 import com.wearbrowser.app.ui.BookmarksTab
 import com.wearbrowser.app.ui.CredentialsTab
 import com.wearbrowser.app.ui.InstallTab
+import com.wearbrowser.app.ui.components.FloatingNavItem
+import com.wearbrowser.app.ui.components.FloatingPillNavBar
+import com.wearbrowser.app.ui.components.StatusPill
+import com.wearbrowser.app.ui.theme.WearBrowserTheme
 import com.wearbrowser.shared.UrlUtils
 import kotlinx.coroutines.launch
 
@@ -61,8 +78,8 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { /* 許可結果は任意 */ }
 
-    @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         MobileBookmarkRepository.init(this)
         CredentialVault.init(this)
@@ -74,10 +91,18 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            MaterialTheme {
+            WearBrowserTheme {
                 val scope = rememberCoroutineScope()
                 var currentTab by selectedTabState
                 var connectedWatchName by remember { mutableStateOf<String?>(null) }
+
+                val navItems = remember {
+                    listOf(
+                        FloatingNavItem("ブックマーク", Icons.Default.Bookmarks),
+                        FloatingNavItem("ログイン", Icons.Default.Password),
+                        FloatingNavItem("Watch導入", Icons.Default.InstallMobile)
+                    )
+                }
 
                 fun refreshWatchConnection() {
                     scope.launch {
@@ -98,41 +123,36 @@ class MainActivity : ComponentActivity() {
                 }
 
                 Scaffold(
+                    containerColor = MaterialTheme.colorScheme.background,
                     topBar = {
-                        TopAppBar(title = { Text("WearBrowser") })
-                    },
-                    bottomBar = {
-                        NavigationBar {
-                            NavigationBarItem(
-                                selected = currentTab == TAB_BOOKMARKS,
-                                onClick = { currentTab = TAB_BOOKMARKS },
-                                icon = { Icon(Icons.Default.Bookmarks, contentDescription = null) },
-                                label = { Text("ブックマーク") }
-                            )
-                            NavigationBarItem(
-                                selected = currentTab == TAB_CREDENTIALS,
-                                onClick = { currentTab = TAB_CREDENTIALS },
-                                icon = { Icon(Icons.Default.Password, contentDescription = null) },
-                                label = { Text("ログイン入力") }
-                            )
-                            NavigationBarItem(
-                                selected = currentTab == TAB_INSTALL,
-                                onClick = { currentTab = TAB_INSTALL },
-                                icon = { Icon(Icons.Default.InstallMobile, contentDescription = null) },
-                                label = { Text("Watch導入") }
-                            )
-                        }
+                        WearBrowserTopBar(connectedWatchName = connectedWatchName)
                     }
                 ) { innerPadding ->
-                    Box(modifier = Modifier.padding(innerPadding)) {
-                        when (currentTab) {
-                            TAB_BOOKMARKS -> BookmarksTab(
-                                connectedWatchName = connectedWatchName,
-                                onRefreshConnection = { refreshWatchConnection() }
-                            )
-                            TAB_CREDENTIALS -> CredentialsTab()
-                            TAB_INSTALL -> InstallTab()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = innerPadding.calculateTopPadding())
+                    ) {
+                        Crossfade(
+                            targetState = currentTab,
+                            label = "tab_crossfade"
+                        ) { tab ->
+                            when (tab) {
+                                TAB_BOOKMARKS -> BookmarksTab(
+                                    connectedWatchName = connectedWatchName,
+                                    onRefreshConnection = { refreshWatchConnection() }
+                                )
+                                TAB_CREDENTIALS -> CredentialsTab()
+                                TAB_INSTALL -> InstallTab()
+                            }
                         }
+
+                        FloatingPillNavBar(
+                            items = navItems,
+                            selectedIndex = currentTab,
+                            onSelect = { currentTab = it },
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                        )
                     }
                 }
             }
@@ -177,5 +197,64 @@ class MainActivity : ComponentActivity() {
                 requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
+    }
+}
+
+/**
+ * ブランドアイコンと Watch 接続ステータスバッジを備えたトップヘッダー。
+ */
+@Composable
+private fun WearBrowserTopBar(connectedWatchName: String?) {
+    val extended = WearBrowserTheme.extendedColors
+    val isConnected = connectedWatchName != null
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .statusBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Language,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Text(
+                    text = "WearBrowser",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            StatusPill(
+                text = if (isConnected) "Connected" else "Offline",
+                dotColor = if (isConnected) extended.success else extended.warning,
+                containerColor = if (isConnected) extended.successContainer else extended.warningContainer,
+                contentColor = if (isConnected) extended.success else extended.warning,
+                borderColor = if (isConnected) extended.successBorder else extended.warningBorder,
+                pulsing = isConnected
+            )
+        }
+        HorizontalDivider(color = extended.border, thickness = 1.dp)
     }
 }

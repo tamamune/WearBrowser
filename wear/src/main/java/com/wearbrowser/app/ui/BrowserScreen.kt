@@ -3,7 +3,12 @@ package com.wearbrowser.app.ui
 import android.view.ViewGroup
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -40,11 +46,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -55,6 +63,7 @@ import androidx.wear.compose.material.Button
 import androidx.wear.compose.material.ButtonDefaults
 import androidx.wear.compose.material.Chip
 import androidx.wear.compose.material.ChipDefaults
+import androidx.wear.compose.material.CircularProgressIndicator
 import androidx.wear.compose.material.Icon
 import androidx.wear.compose.material.MaterialTheme
 import androidx.wear.compose.material.Text
@@ -63,6 +72,7 @@ import com.wearbrowser.app.browser.GeckoRuntimeHolder
 import com.wearbrowser.app.data.BookmarkRepository
 import com.wearbrowser.app.data.WearSyncClient
 import com.wearbrowser.app.service.WearEventBus
+import com.wearbrowser.app.ui.theme.WearPalette
 import kotlinx.coroutines.launch
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
@@ -206,7 +216,7 @@ fun BrowserScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(WearPalette.Background)
             .onRotaryScrollEvent { event ->
                 if (!showMenu) {
                     val dy = (event.verticalScrollPixels * 1.5f).toInt()
@@ -235,18 +245,44 @@ fun BrowserScreen(
             }
         )
 
-        // 下部中央のフローティングメニューボタン
+        // ページ読み込み中の控えめな上部ピルインジケーター
+        AnimatedVisibility(
+            visible = isLoading && !showMenu,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xD9141418))
+                    .border(BorderStroke(1.dp, WearPalette.Border), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                    indicatorColor = WearPalette.PrimaryLight,
+                    trackColor = WearPalette.Border
+                )
+            }
+        }
+
+        // 下部中央のグラス風フローティングメニューボタン
         if (!showMenu) {
             Button(
                 onClick = { showMenu = true },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 8.dp)
-                    .size(40.dp),
+                    .size(40.dp)
+                    .border(BorderStroke(1.dp, WearPalette.Border), CircleShape),
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
-                    backgroundColor = Color(0xCC1F2937),
-                    contentColor = Color.White
+                    backgroundColor = Color(0xD9141418),
+                    contentColor = WearPalette.PrimaryLight
                 )
             ) {
                 Icon(
@@ -258,12 +294,16 @@ fun BrowserScreen(
         }
 
         // オーバーレイ操作パネル
-        if (showMenu) {
+        AnimatedVisibility(
+            visible = showMenu,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
             val menuListState = rememberScalingLazyListState()
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xEB000000))
+                    .background(Color(0xF0050508))
             ) {
                 ScalingLazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -273,18 +313,26 @@ fun BrowserScreen(
                     item {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            modifier = Modifier
+                                .fillMaxWidth(0.9f)
+                                .padding(top = 12.dp, bottom = 4.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(WearPalette.Surface)
+                                .border(BorderStroke(1.dp, WearPalette.Border), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
                         ) {
                             Text(
                                 text = currentTitle,
                                 style = MaterialTheme.typography.caption1,
+                                fontWeight = FontWeight.SemiBold,
+                                color = WearPalette.OnSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = currentUrl,
                                 fontSize = 10.sp,
-                                color = Color.LightGray,
+                                color = WearPalette.Muted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -303,6 +351,10 @@ fun BrowserScreen(
                                     showMenu = false
                                 },
                                 enabled = canGoBack,
+                                colors = ButtonDefaults.buttonColors(
+                                    backgroundColor = WearPalette.SurfaceElevated,
+                                    contentColor = WearPalette.OnSurface
+                                ),
                                 modifier = Modifier.size(42.dp)
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "戻る")
@@ -312,6 +364,10 @@ fun BrowserScreen(
                                     session.reload()
                                     showMenu = false
                                 },
+                                colors = ButtonDefaults.buttonColors(
+                                    backgroundColor = WearPalette.Primary,
+                                    contentColor = Color.White
+                                ),
                                 modifier = Modifier.size(42.dp)
                             ) {
                                 Icon(Icons.Default.Refresh, contentDescription = "更新")
@@ -322,6 +378,10 @@ fun BrowserScreen(
                                     showMenu = false
                                 },
                                 enabled = canGoForward,
+                                colors = ButtonDefaults.buttonColors(
+                                    backgroundColor = WearPalette.SurfaceElevated,
+                                    contentColor = WearPalette.OnSurface
+                                ),
                                 modifier = Modifier.size(42.dp)
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "進む")
@@ -347,9 +407,12 @@ fun BrowserScreen(
                                 }
                                 showMenu = false
                             },
-                            label = { Text("スマホでログイン入力") },
+                            label = { Text("スマホでログイン入力", fontWeight = FontWeight.SemiBold) },
                             icon = { Icon(Icons.Default.Password, contentDescription = null) },
-                            colors = ChipDefaults.primaryChipColors(),
+                            colors = ChipDefaults.primaryChipColors(
+                                backgroundColor = WearPalette.Primary,
+                                contentColor = Color.White
+                            ),
                             modifier = Modifier.fillMaxWidth(0.92f)
                         )
                     }
@@ -364,7 +427,7 @@ fun BrowserScreen(
                                         "文字入力: $currentTitle"
                                     )
                                     val msg = if (ok) {
-                                        "スマホの「ログイン・文字入力」から送信できます"
+                                        "スマホの「ログイン」タブから送信できます"
                                     } else {
                                         "スマホに接続できません"
                                     }
@@ -373,7 +436,17 @@ fun BrowserScreen(
                                 showMenu = false
                             },
                             label = { Text("スマホで文字入力") },
-                            icon = { Icon(Icons.Default.Keyboard, contentDescription = null) },
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.Default.Keyboard,
+                                    contentDescription = null,
+                                    tint = WearPalette.Accent
+                                )
+                            },
+                            colors = ChipDefaults.chipColors(
+                                backgroundColor = WearPalette.Surface,
+                                contentColor = WearPalette.OnSurface
+                            ),
                             modifier = Modifier.fillMaxWidth(0.92f)
                         )
                     }
@@ -392,7 +465,17 @@ fun BrowserScreen(
                                 showMenu = false
                             },
                             label = { Text("ブックマークに追加") },
-                            icon = { Icon(Icons.Default.BookmarkAdd, contentDescription = null) },
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.Default.BookmarkAdd,
+                                    contentDescription = null,
+                                    tint = WearPalette.PrimaryLight
+                                )
+                            },
+                            colors = ChipDefaults.chipColors(
+                                backgroundColor = WearPalette.Surface,
+                                contentColor = WearPalette.OnSurface
+                            ),
                             modifier = Modifier.fillMaxWidth(0.92f)
                         )
                     }
@@ -404,7 +487,17 @@ fun BrowserScreen(
                                 onOpenBookmarks()
                             },
                             label = { Text("ブックマーク一覧") },
-                            icon = { Icon(Icons.Default.Bookmarks, contentDescription = null) },
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.Default.Bookmarks,
+                                    contentDescription = null,
+                                    tint = WearPalette.PrimaryLight
+                                )
+                            },
+                            colors = ChipDefaults.chipColors(
+                                backgroundColor = WearPalette.Surface,
+                                contentColor = WearPalette.OnSurface
+                            ),
                             modifier = Modifier.fillMaxWidth(0.92f)
                         )
                     }
@@ -422,11 +515,20 @@ fun BrowserScreen(
                                         session.loadUri("javascript:document.documentElement.style.zoom='${textZoom}%';void(0);")
                                     }
                                 },
+                                colors = ButtonDefaults.buttonColors(
+                                    backgroundColor = WearPalette.SurfaceElevated,
+                                    contentColor = WearPalette.OnSurface
+                                ),
                                 modifier = Modifier.size(40.dp)
                             ) {
                                 Icon(Icons.Default.ZoomOut, contentDescription = "縮小")
                             }
-                            Text("${textZoom}%", style = MaterialTheme.typography.caption1)
+                            Text(
+                                text = "${textZoom}%",
+                                style = MaterialTheme.typography.caption1,
+                                color = WearPalette.OnSurface,
+                                fontWeight = FontWeight.SemiBold
+                            )
                             Button(
                                 onClick = {
                                     textZoom = (textZoom + 10).coerceAtMost(150)
@@ -434,6 +536,10 @@ fun BrowserScreen(
                                         session.loadUri("javascript:document.documentElement.style.zoom='${textZoom}%';void(0);")
                                     }
                                 },
+                                colors = ButtonDefaults.buttonColors(
+                                    backgroundColor = WearPalette.SurfaceElevated,
+                                    contentColor = WearPalette.OnSurface
+                                ),
                                 modifier = Modifier.size(40.dp)
                             ) {
                                 Icon(Icons.Default.ZoomIn, contentDescription = "拡大")
@@ -454,7 +560,17 @@ fun BrowserScreen(
                                 showMenu = false
                             },
                             label = { Text(if (desktopMode) "モバイル表示に切替" else "PC版表示に切替") },
-                            icon = { Icon(Icons.Default.Computer, contentDescription = null) },
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.Default.Computer,
+                                    contentDescription = null,
+                                    tint = WearPalette.Muted
+                                )
+                            },
+                            colors = ChipDefaults.chipColors(
+                                backgroundColor = WearPalette.Surface,
+                                contentColor = WearPalette.OnSurface
+                            ),
                             modifier = Modifier.fillMaxWidth(0.92f)
                         )
                     }
@@ -463,15 +579,21 @@ fun BrowserScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = { showMenu = false },
-                                colors = ButtonDefaults.secondaryButtonColors(),
+                                colors = ButtonDefaults.buttonColors(
+                                    backgroundColor = WearPalette.SurfaceElevated,
+                                    contentColor = WearPalette.OnSurface
+                                ),
                                 modifier = Modifier.size(42.dp)
                             ) {
                                 Icon(Icons.Default.Close, contentDescription = "閉じる")
                             }
                             Chip(
                                 onClick = onExitApp,
-                                label = { Text("終了") },
-                                colors = ChipDefaults.secondaryChipColors()
+                                label = { Text("終了", color = WearPalette.Destructive) },
+                                colors = ChipDefaults.chipColors(
+                                    backgroundColor = WearPalette.DestructiveSurface,
+                                    contentColor = WearPalette.Destructive
+                                )
                             )
                         }
                     }

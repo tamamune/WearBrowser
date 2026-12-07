@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.tasks.await
+import org.json.JSONArray
 import java.util.UUID
 
 /**
@@ -150,5 +151,50 @@ object MobileBookmarkRepository {
         } catch (e: Exception) {
             Log.w(TAG, "Watch へのブックマーク送信エラー: ${e.message}")
         }
+    }
+
+    /**
+     * 現在のブックマーク一覧を整形済み JSON 文字列として出力する。
+     */
+    fun exportBookmarksJson(context: Context): String {
+        init(context)
+        val arr = JSONArray()
+        _bookmarks.value.forEach { arr.put(it.toJson()) }
+        return arr.toString(2)
+    }
+
+    /**
+     * JSON 文字列からブックマークを読み込み、既存リストとマージして保存・Watch 同期する。
+     */
+    suspend fun importBookmarksFromJson(context: Context, json: String): Result<Int> {
+        init(context)
+        val imported = runCatching { Bookmark.listFromJsonString(json) }
+            .getOrElse { return Result.failure(it) }
+        if (imported.isEmpty()) {
+            return Result.failure(IllegalArgumentException("有効なブックマークが見つかりませんでした"))
+        }
+
+        val now = System.currentTimeMillis()
+        val merged = _bookmarks.value.toMutableList()
+        imported.forEach { item ->
+            val existingIdx = merged.indexOfFirst { it.url.equals(item.url, ignoreCase = true) }
+            if (existingIdx >= 0) {
+                merged[existingIdx] = merged[existingIdx].copy(
+                    title = item.title.ifBlank { item.url },
+                    updatedAt = now
+                )
+            } else {
+                merged.add(
+                    item.copy(
+                        id = item.id.ifBlank { UUID.randomUUID().toString() },
+                        title = item.title.ifBlank { item.url },
+                        updatedAt = now
+                    )
+                )
+            }
+        }
+        saveLocal(context, merged, now)
+        pushToWatch(context, merged, now)
+        return Result.success(imported.size)
     }
 }
