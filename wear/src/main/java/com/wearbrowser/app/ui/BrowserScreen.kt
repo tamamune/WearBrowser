@@ -52,11 +52,14 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
 import androidx.wear.compose.foundation.lazy.rememberScalingLazyListState
 import androidx.wear.compose.material.Button
@@ -73,10 +76,13 @@ import com.wearbrowser.app.data.BookmarkRepository
 import com.wearbrowser.app.data.WearSyncClient
 import com.wearbrowser.app.service.WearEventBus
 import com.wearbrowser.app.ui.theme.WearPalette
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Pixel Watch 向け全画面 GeckoView ブラウザ画面。
@@ -89,6 +95,7 @@ fun BrowserScreen(
     onExitApp: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
     var currentUrl by remember { mutableStateOf(initialUrl) }
@@ -100,13 +107,67 @@ fun BrowserScreen(
     var textZoom by remember { mutableIntStateOf(85) }
     var desktopMode by remember { mutableStateOf(false) }
 
+    // 長時間放置後の自動復帰用状態
+    var lastSessionState by remember { mutableStateOf<GeckoSession.SessionState?>(null) }
+    var needsRecovery by remember { mutableStateOf(false) }
+    var isResumed by remember { mutableStateOf(true) }
+    var recoveryCount by remember { mutableIntStateOf(0) }
+    var lastRecoveryTimeMs by remember { mutableStateOf(0L) }
+
+    // ロータリースクロールのバッチ処理用
+    val pendingScrollY = remember { AtomicInteger(0) }
+    var scrollJob by remember { mutableStateOf<Job?>(null) }
+
     var geckoViewRef by remember { mutableStateOf<GeckoView?>(null) }
     val focusRequester = remember { FocusRequester() }
 
     val runtime = remember { GeckoRuntimeHolder.getOrCreate(context) }
 
-    val session = remember {
-        GeckoSession().apply {
+    lateinit var session: GeckoSession
+
+    fun recoverSession() {
+        val now = System.currentTimeMillis()
+        if (now - lastRecoveryTimeMs > 10_000L) {
+            recoveryCount = 0
+        }
+        if (recoveryCount >= 3) {
+            Toast.makeText(context, "再読み込みしてください", Toast.LENGTH_SHORT).show()
+            return
+        }
+        recoveryCount++
+        lastRecoveryTimeMs = now
+        needsRecovery = false
+
+        runCatching {
+            val activeRuntime = GeckoRuntimeHolder.getOrCreate(context)
+            if (!session.isOpen) {
+                session.open(activeRuntime)
+            }
+            geckoViewRef?.let { view ->
+                if (view.session !== session) {
+                    view.setSession(session)
+                }
+            }
+            session.setActive(true)
+            session.setFocused(!showMenu)
+            session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+            val saved = lastSessionState
+            if (saved != null) {
+                session.restoreState(saved)
+            } else {
+                session.loadUri(currentUrl)
+            }
+        }
+    }
+
+    session = remember {
+        GeckoSession(
+            GeckoSessionSettings.Builder()
+                .useTrackingProtection(true)
+                .suspendMediaWhenInactive(true)
+                .fullAccessibilityTree(false)
+                .build()
+        ).apply {
             navigationDelegate = object : GeckoSession.NavigationDelegate {
                 override fun onLocationChange(
                     session: GeckoSession,
@@ -133,6 +194,20 @@ fun BrowserScreen(
                         currentTitle = title
                     }
                 }
+
+                override fun onKill(session: GeckoSession) {
+                    needsRecovery = true
+                    if (isResumed) {
+                        recoverSession()
+                    }
+                }
+
+                override fun onCrash(session: GeckoSession) {
+                    needsRecovery = true
+                    if (isResumed) {
+                        recoverSession()
+                    }
+                }
             }
             progressDelegate = object : GeckoSession.ProgressDelegate {
                 override fun onPageStart(session: GeckoSession, url: String) {
@@ -148,14 +223,64 @@ fun BrowserScreen(
                         session.loadUri("javascript:document.documentElement.style.zoom='${textZoom}%';void(0);")
                     }
                 }
+
+                override fun onSessionStateChange(
+                    session: GeckoSession,
+                    sessionState: GeckoSession.SessionState
+                ) {
+                    lastSessionState = sessionState
+                }
             }
             open(runtime)
+            setPriorityHint(GeckoSession.PRIORITY_HIGH)
             loadUri(initialUrl)
+        }
+    }
+
+    // ライフサイクル連動（バックグラウンド放置中の省電力・再開時の自動復帰）
+    DisposableEffect(lifecycleOwner, session) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    isResumed = true
+                    if (needsRecovery || !session.isOpen) {
+                        recoverSession()
+                    } else {
+                        runCatching {
+                            geckoViewRef?.let { view ->
+                                if (view.session !== session) {
+                                    view.setSession(session)
+                                }
+                            }
+                            session.setActive(true)
+                            session.setFocused(!showMenu)
+                            session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+                        }
+                    }
+                }
+
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_STOP -> {
+                    isResumed = false
+                    runCatching {
+                        session.setFocused(false)
+                        session.setActive(false)
+                        session.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
+                    }
+                }
+
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
     DisposableEffect(session) {
         onDispose {
+            scrollJob?.cancel()
             runCatching {
                 geckoViewRef?.releaseSession()
                 session.close()
@@ -220,8 +345,17 @@ fun BrowserScreen(
             .onRotaryScrollEvent { event ->
                 if (!showMenu) {
                     val dy = (event.verticalScrollPixels * 1.5f).toInt()
-                    runCatching {
-                        session.loadUri("javascript:window.scrollBy(0,$dy);void(0);")
+                    pendingScrollY.addAndGet(dy)
+                    if (scrollJob?.isActive != true) {
+                        scrollJob = scope.launch {
+                            delay(48)
+                            val delta = pendingScrollY.getAndSet(0)
+                            if (delta != 0) {
+                                runCatching {
+                                    session.loadUri("javascript:window.scrollBy(0,$delta);void(0);")
+                                }
+                            }
+                        }
                     }
                     true
                 } else {
@@ -231,18 +365,9 @@ fun BrowserScreen(
             .focusRequester(focusRequester)
             .focusable()
     ) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                GeckoView(ctx).apply {
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                    setSession(session)
-                    geckoViewRef = this
-                }
-            }
+        GeckoViewHost(
+            session = session,
+            onViewReady = { geckoViewRef = it }
         )
 
         // ページ読み込み中の控えめな上部ピルインジケーター
@@ -361,7 +486,12 @@ fun BrowserScreen(
                             }
                             Button(
                                 onClick = {
-                                    session.reload()
+                                    if (!session.isOpen || needsRecovery) {
+                                        recoveryCount = 0
+                                        recoverSession()
+                                    } else {
+                                        session.reload()
+                                    }
                                     showMenu = false
                                 },
                                 colors = ButtonDefaults.buttonColors(
@@ -605,8 +735,35 @@ fun BrowserScreen(
     }
 
     LaunchedEffect(showMenu) {
-        if (!showMenu) {
+        if (showMenu) {
+            runCatching { session.setFocused(false) }
+        } else {
+            runCatching { session.setFocused(true) }
             focusRequester.requestFocus()
         }
     }
+}
+
+/**
+ * GeckoView をホストする独立 Composable（不要な再コンポジションを抑制する）。
+ */
+@Composable
+private fun GeckoViewHost(
+    session: GeckoSession,
+    onViewReady: (GeckoView) -> Unit
+) {
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { ctx ->
+            GeckoView(ctx).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                coverUntilFirstPaint(0xFF0A0A0D.toInt())
+                setSession(session)
+                onViewReady(this)
+            }
+        }
+    )
 }

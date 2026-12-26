@@ -26,6 +26,10 @@ import java.security.cert.Certificate
 import java.security.cert.CertificateFactory
 import java.security.spec.PKCS8EncodedKeySpec
 import java.util.Date
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * スマホに同梱された Watch 用 APK を、ワイヤレスデバッグ (ADB over Wi-Fi) 経由で
@@ -45,6 +49,8 @@ object WatchAdbInstaller {
                 runCatching { HiddenApiBypass.addHiddenApiExemptions("") }
             }
             api = Build.VERSION.SDK_INT
+            setTimeout(30, TimeUnit.SECONDS)
+            setThrowOnUnauthorised(true)
         }
 
         override fun getPrivateKey(): PrivateKey = keyPairCert.first
@@ -72,13 +78,26 @@ object WatchAdbInstaller {
         pairingPort: Int,
         pairingCode: String
     ): Result<String> = withContext(Dispatchers.IO) {
+        val trimmedHost = host.trim()
+        val trimmedCode = pairingCode.trim()
+        if (trimmedHost.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("Watch の IP アドレスを入力してください。"))
+        }
+        if (pairingPort !in 1..65535) {
+            return@withContext Result.failure(IllegalArgumentException("ペアリングポートが不正です: $pairingPort"))
+        }
+        if (trimmedCode.length != 6 || trimmedCode.any { !it.isDigit() }) {
+            return@withContext Result.failure(IllegalArgumentException("6桁の数字のペアリングコードを入力してください。"))
+        }
         runCatching {
             val manager = getManager(context)
-            val ok = manager.pair(host.trim(), pairingPort, pairingCode.trim())
+            val ok = manager.pair(trimmedHost, pairingPort, trimmedCode)
             if (!ok) {
                 error("ペアリングに失敗しました。IP・ポート・6桁コードを確認してください。")
             }
-            "ペアリングに成功しました ($host:$pairingPort)"
+            "ペアリングに成功しました ($trimmedHost:$pairingPort)"
+        }.recoverCatching { e ->
+            throw IllegalStateException("ペアリングエラー (${e.javaClass.simpleName}): ${e.message ?: "詳細なし"}", e)
         }
     }
 
@@ -91,47 +110,117 @@ object WatchAdbInstaller {
         connectPort: Int,
         onLog: (String) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
+        val trimmedHost = host.trim()
+        if (trimmedHost.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("Watch の IP アドレスを入力してください。"))
+        }
+        if (connectPort !in 1..65535) {
+            return@withContext Result.failure(IllegalArgumentException("接続ポートが不正です: $connectPort"))
+        }
+
+        suspend fun emitLog(msg: String) {
+            withContext(Dispatchers.Main.immediate) { onLog(msg) }
+        }
+
+        val tempApk = File(context.cacheDir, EMBEDDED_APK_ASSET)
         runCatching {
-            onLog("同梱 APK を展開中...")
-            val tempApk = File(context.cacheDir, EMBEDDED_APK_ASSET)
+            emitLog("同梱 APK を展開中...")
             context.assets.open(EMBEDDED_APK_ASSET).use { input ->
                 FileOutputStream(tempApk).use { output ->
                     input.copyTo(output)
                 }
             }
             val apkSize = tempApk.length()
-            onLog("Watch ($host:$connectPort) へ ADB 接続中...")
+            val totalMb = apkSize / (1024f * 1024f)
+            emitLog("Watch ($trimmedHost:$connectPort) へ ADB 接続中...")
 
             val manager = getManager(context)
-            val connected = manager.connect(host.trim(), connectPort)
+            runCatching { manager.disconnect() }
+            val connected = manager.connect(trimmedHost, connectPort)
             if (!connected) {
-                error("Watch への ADB 接続に失敗しました。IP と接続ポートを確認してください。")
+                error("Watch への ADB 接続に失敗しました。IP・接続ポート・ペアリング状態を確認してください。")
             }
 
-            onLog("APK を転送・インストール中 (${apkSize / 1024} KB)...")
+            // libadb-android の AdbStream.write は 1 回ごとに ACK 待ちになるため、
+            // 接続の maxData に合わせたチャンクサイズで送信して往復回数を最小化する
+            val maxData = runCatching { manager.adbConnection?.maxData }.getOrNull() ?: (64 * 1024)
+            val bufferSize = maxData.coerceIn(16 * 1024, 1024 * 1024)
+            emitLog(String.format("APK を転送中 (0%% / %.1f MB, chunk=%d KB)...", totalMb, bufferSize / 1024))
+
             val stream = manager.openStream("exec:cmd package install -r -S $apkSize")
-            stream.openOutputStream().use { out ->
-                tempApk.inputStream().use { input ->
-                    val buffer = ByteArray(16 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        out.write(buffer, 0, read)
+            val resultText = try {
+                coroutineScope {
+                    // 転送途中で Watch 側がエラー応答を返してストリームを閉じるケースに備え、
+                    // 書き込みと並行して出力を読み取る
+                    val readJob = async(Dispatchers.IO) {
+                        val responseBytes = StringBuilder()
+                        val readBuf = ByteArray(4096)
+                        stream.openInputStream().use { input ->
+                            while (true) {
+                                val read = input.read(readBuf)
+                                if (read <= 0) break
+                                responseBytes.append(String(readBuf, 0, read, StandardCharsets.UTF_8))
+                            }
+                        }
+                        responseBytes.toString().trim()
                     }
-                    out.flush()
+
+                    val writeError = runCatching {
+                        stream.openOutputStream().use { out ->
+                            tempApk.inputStream().use { input ->
+                                val buffer = ByteArray(bufferSize)
+                                var sent = 0L
+                                var lastReportedPercent = 0
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read <= 0) break
+                                    out.write(buffer, 0, read)
+                                    sent += read
+                                    val percent = ((sent * 100L) / apkSize).toInt().coerceIn(0, 100)
+                                    if (percent >= lastReportedPercent + 5 || percent == 100) {
+                                        lastReportedPercent = percent
+                                        val sentMb = sent / (1024f * 1024f)
+                                        emitLog(String.format("APK を転送中 (%d%% / %.1f MB / %.1f MB)...", percent, sentMb, totalMb))
+                                    }
+                                }
+                                out.flush()
+                            }
+                        }
+                    }.exceptionOrNull()
+
+                    if (writeError != null) {
+                        val partialResponse = withTimeoutOrNull(5000) {
+                            runCatching { readJob.await() }.getOrNull()
+                        }.orEmpty()
+                        val detail = if (partialResponse.isNotEmpty()) {
+                            "Watch 応答: $partialResponse / 通信エラー (${writeError.javaClass.simpleName}): ${writeError.message}"
+                        } else {
+                            "APK 転送エラー (${writeError.javaClass.simpleName}): ${writeError.message}"
+                        }
+                        error(detail)
+                    }
+
+                    emitLog("Watch 側でインストール処理中...")
+                    withTimeoutOrNull(120_000) {
+                        readJob.await()
+                    } ?: error("インストール応答がタイムアウトしました (120秒)")
                 }
+            } finally {
+                runCatching { stream.close() }
             }
 
-            val resultText = stream.openInputStream().use { input ->
-                String(input.readBytes(), StandardCharsets.UTF_8).trim()
-            }
-            stream.close()
-            onLog("Watch 応答: $resultText")
-
+            emitLog("Watch 応答: $resultText")
             if (!resultText.contains("Success", ignoreCase = true)) {
-                error("インストールに失敗しました: $resultText")
+                error("インストールに失敗しました: ${resultText.ifBlank { "(応答なし)" }}")
             }
             "Pixel Watch へのインストールが完了しました！"
+        }.recoverCatching { e ->
+            if (e is IllegalStateException && !e.message.isNullOrBlank()) {
+                throw e
+            }
+            throw IllegalStateException("インストールエラー (${e.javaClass.simpleName}): ${e.message ?: "詳細なし"}", e)
+        }.also {
+            runCatching { tempApk.delete() }
         }
     }
 

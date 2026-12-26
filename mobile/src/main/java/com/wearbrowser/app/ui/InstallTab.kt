@@ -162,7 +162,7 @@ fun InstallTab() {
                 FilledTonalButton(
                     enabled = !isBusy,
                     onClick = {
-                        val pPort = pairingPort.toIntOrNull()
+                        val pPort = pairingPort.trim().toIntOrNull()
                         if (pPort == null || pairingCode.isBlank()) {
                             statusLog = "ペアリングポートと6桁コードを入力してください"
                             return@FilledTonalButton
@@ -171,7 +171,7 @@ fun InstallTab() {
                         statusLog = "ペアリング中..."
                         scope.launch {
                             val res = WatchAdbInstaller.pair(context, hostIp, pPort, pairingCode)
-                            statusLog = res.getOrElse { it.message ?: "エラー" }
+                            statusLog = res.getOrElse { it.message?.ifBlank { it.javaClass.simpleName } ?: "エラー" }
                             isBusy = false
                         }
                     },
@@ -204,7 +204,7 @@ fun InstallTab() {
                 Button(
                     enabled = !isBusy,
                     onClick = {
-                        val cPort = connectPort.toIntOrNull()
+                        val cPort = connectPort.trim().toIntOrNull()
                         if (cPort == null) {
                             statusLog = "接続ポートを入力してください"
                             return@Button
@@ -218,7 +218,7 @@ fun InstallTab() {
                                 connectPort = cPort,
                                 onLog = { msg -> statusLog = msg }
                             )
-                            statusLog = res.getOrElse { it.message ?: "エラー" }
+                            statusLog = res.getOrElse { it.message?.ifBlank { it.javaClass.simpleName } ?: "エラー" }
                             isBusy = false
                         }
                     },

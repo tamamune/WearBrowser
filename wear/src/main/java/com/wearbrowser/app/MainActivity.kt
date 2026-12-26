@@ -7,7 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import com.wearbrowser.app.data.BookmarkRepository
@@ -38,7 +38,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             WearBrowserTheme {
-                var activeUrl by remember { mutableStateOf<String?>(pendingUrlState.value) }
+                var activeUrl by rememberSaveable { mutableStateOf<String?>(pendingUrlState.value) }
 
                 LaunchedEffect(pendingUrlState.value) {
                     val incoming = pendingUrlState.value
